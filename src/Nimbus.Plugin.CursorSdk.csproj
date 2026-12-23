@@ -19,6 +19,8 @@
 
   <ItemGroup>
     <None Include="..\nimbus-plugin.json" CopyToOutputDirectory="PreserveNewest" Link="nimbus-plugin.json" />
+    <!-- 插件市场的卡片说明与配置弹窗会读取安装包里的 README -->
+    <None Include="..\README.md" CopyToOutputDirectory="PreserveNewest" Link="README.md" />
     <None Include="bridge\**\*"
           Exclude="bridge\node_modules\**;bridge\bin\**;bridge\obj\**"
           CopyToOutputDirectory="PreserveNewest" />
