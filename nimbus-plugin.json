@@ -1,0 +1,8 @@
+{
+  "id": "cursor-agent-sdk",
+  "name": "Cursor Agent SDK",
+  "version": "1.0.0",
+  "entryAssembly": "Nimbus.Plugin.CursorSdk.dll",
+  "minHostVersion": "0.1.0",
+  "permissions": "Process, Network, FileSystem"
+}

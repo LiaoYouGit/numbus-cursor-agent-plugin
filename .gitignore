@@ -1,0 +1,13 @@
+# 构建产物
+bin/
+obj/
+dist/
+artifacts/
+
+# Node 依赖（安装包在 CI / 打包脚本里单独生成）
+node_modules/
+
+# 本地工具
+.vs/
+.idea/
+*.user

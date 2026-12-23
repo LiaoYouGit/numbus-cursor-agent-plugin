@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>Nimbus.Plugin.CursorSdk</AssemblyName>
+    <RootNamespace>Nimbus.Plugin.CursorSdk</RootNamespace>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 宿主在独立 ALC 中共享契约程序集，插件不再携带一份；
+         这里引用仓库内同步的契约源码，编译产物与宿主接口一致即可 -->
+    <ProjectReference Include="..\contracts\Nimbus.Plugins.Abstractions\Nimbus.Plugins.Abstractions.csproj">
+      <Private>false</Private>
+    </ProjectReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\nimbus-plugin.json" CopyToOutputDirectory="PreserveNewest" Link="nimbus-plugin.json" />
+    <None Include="bridge\**\*"
+          Exclude="bridge\node_modules\**;bridge\bin\**;bridge\obj\**"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>
