@@ -4,5 +4,8 @@
   "version": "1.0.0",
   "entryAssembly": "Nimbus.Plugin.CursorSdk.dll",
   "minHostVersion": "0.1.0",
+  "description": "把 Cursor Agent SDK 接入 Nimbus，提供可切换的 Cursor Agent。",
+  "category": "编程",
+  "provides": ["agent"],
   "permissions": "Process, Network, FileSystem"
 }
