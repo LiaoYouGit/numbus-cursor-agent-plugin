@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "maxTurns": 50,
+  "tokenBudget": 0,
+  "maxConsecutiveToolFailures": 5,
+  "audit": true,
+  "deniedTools": [],
+  "deniedCommandPatterns": [
+    "rm\\s+-[a-z]*r[a-z]*f[a-z]*\\s+(/|~|\\*)(\\s|$)",
+    "rm\\s+-[a-z]*f[a-z]*r[a-z]*\\s+(/|~|\\*)(\\s|$)",
+    "format\\s+[a-zA-Z]:",
+    "mkfs(\\.[a-z0-9]+)?\\s",
+    "shutdown(\\s|$)",
+    "del\\s+/[a-z]*s[a-z]*\\s+/[a-z]*q[a-z]*\\s+[a-zA-Z]:\\\\?\\s*$",
+    "rd\\s+/[a-z]*s[a-z]*\\s+/[a-z]*q[a-z]*\\s+[a-zA-Z]:\\\\?\\s*$",
+    "Remove-Item\\s+.*-Recurse.*-Force.*([A-Za-z]:\\\\?\\s*$|/\\s*$)"
+  ],
+  "requireConfirmation": [
+    "git\\s+push",
+    "git\\s+reset\\s+--hard",
+    "npm\\s+publish",
+    "gh\\s+release",
+    "docker\\s+system\\s+prune"
+  ]
+}

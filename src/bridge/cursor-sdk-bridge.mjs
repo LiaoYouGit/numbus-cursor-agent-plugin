@@ -10,7 +10,7 @@
  * 否则 SDK 会先加载并把模型调用指向 Cursor 后端。
  */
 import { createInterface } from "node:readline";
-import { readFileSync, mkdirSync } from "node:fs";
+import { createWriteStream, readFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 
 const writeStdout = process.stdout.write.bind(process.stdout);
@@ -76,6 +76,8 @@ const gatewayApiKey =
   (process.env.CURSOR_GATEWAY_API_KEY || "").trim() || gatewayConfig.apiKey || "";
 const cursorApiKey =
   (process.env.CURSOR_API_KEY || "").trim() || config.apiKey || "";
+// 逐事件日志只用于排查桥接问题；默认关闭，避免长任务时每帧都往 stderr 写一行。
+const verbose = truthy(process.env.CURSOR_SDK_DEBUG) || truthy(config.debug);
 
 const nodeMajor = Number.parseInt(process.versions.node.split(".")[0], 10);
 if (!Number.isFinite(nodeMajor) || nodeMajor < 22) {
@@ -87,6 +89,140 @@ if (!Number.isFinite(nodeMajor) || nodeMajor < 22) {
   });
   log(`Node 版本过低：${process.versions.node}`);
   process.exit(1);
+}
+
+/* ------------------------------------------------------------------ */
+/* 行为边界与审计                                                       */
+/* 官方 Cursor SDK 没有策略下发入口，这部分按 Claude Code 的权限与       */
+/* 审计机制在插件层补齐：策略由宿主以环境变量注入，桥接负责记录与判定。  */
+/* ------------------------------------------------------------------ */
+
+function parsePolicyList(raw) {
+  if (!raw) return [];
+  const text = String(raw).trim();
+  if (text.startsWith("[")) {
+    try {
+      const list = JSON.parse(text);
+      return Array.isArray(list) ? list.filter((item) => typeof item === "string") : [];
+    } catch {
+      // 回退到分隔符切分
+    }
+  }
+  return text
+    .split(/[;,]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function compilePatterns(raw) {
+  return parsePolicyList(raw)
+    .map((pattern) => {
+      try {
+        return new RegExp(pattern, "i");
+      } catch {
+        log(`忽略无效的策略正则：${pattern}`);
+        return null;
+      }
+    })
+    .filter(Boolean);
+}
+
+const maxConsecutiveToolFailures = Math.max(
+  1,
+  Number.parseInt(process.env.CURSOR_SDK_MAX_TOOL_FAILURES || "", 10) || 5,
+);
+const auditEnabled = !["0", "false", "off", "no"].includes(
+  String(process.env.CURSOR_SDK_AUDIT ?? "true").trim().toLowerCase(),
+);
+const deniedTools = new Set(parsePolicyList(process.env.CURSOR_SDK_POLICY_DENIED_TOOLS));
+const deniedCommandPatterns = compilePatterns(process.env.CURSOR_SDK_POLICY_DENIED_COMMANDS);
+const confirmCommandPatterns = compilePatterns(process.env.CURSOR_SDK_POLICY_CONFIRM);
+
+let consecutiveToolFailures = 0;
+let policyViolations = 0;
+const auditedCalls = new Set();
+let auditStream = null;
+
+if (auditEnabled) {
+  try {
+    mkdirSync(stateDirectory, { recursive: true });
+    auditStream = createWriteStream(path.join(stateDirectory, "audit.jsonl"), { flags: "a" });
+  } catch (error) {
+    log(`审计日志不可用：${error.message}`);
+  }
+}
+
+function audit(event, data = {}) {
+  if (!auditStream) return;
+  try {
+    auditStream.write(`${JSON.stringify({ at: new Date().toISOString(), event, ...data })}\n`);
+  } catch {
+    // 审计失败不影响会话
+  }
+}
+
+function auditText(value, limit = 500) {
+  return String(value ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, limit);
+}
+
+function toolCommand(args) {
+  if (!args || typeof args !== "object") return "";
+  return String(args.command ?? args.cmd ?? args.script ?? "");
+}
+
+function toolTarget(args) {
+  if (!args || typeof args !== "object") return "";
+  const target =
+    args.path ?? args.file_path ?? args.filePath ?? args.file ?? args.target_file ?? args.pattern;
+  return target ? String(target) : "";
+}
+
+/** 记录一次工具执行：审计、策略命中、连续失败计数。 */
+function recordToolAudit(type, args, isError, status) {
+  const name = mapToolName(type, args);
+  const command = toolCommand(args);
+  const summary = auditText(command || toolTarget(args) || JSON.stringify(args ?? {}), 400);
+
+  let violation = "";
+  if (deniedTools.has(name) || deniedTools.has(type)) {
+    violation = `工具 ${name} 在禁用列表中`;
+  }
+
+  if (command) {
+    if (deniedCommandPatterns.some((pattern) => pattern.test(command))) {
+      violation = `命令命中禁止模式：${auditText(command, 160)}`;
+    } else if (confirmCommandPatterns.some((pattern) => pattern.test(command))) {
+      audit("tool.confirm_required", { name, summary });
+    }
+  }
+
+  if (isError) {
+    consecutiveToolFailures += 1;
+  } else {
+    consecutiveToolFailures = 0;
+  }
+
+  if (violation) {
+    policyViolations += 1;
+    audit("policy.violation", { name, summary, detail: violation });
+  }
+
+  audit("tool", {
+    name,
+    summary,
+    status: status ?? (isError ? "error" : "completed"),
+    consecutiveFailures: consecutiveToolFailures,
+  });
+}
+
+/** 同一 callId 只审计一次（delta 与 stream 两条路径可能都上报）。 */
+function recordToolOnce(callId, type, args, isError, status) {
+  if (!callId || auditedCalls.has(callId)) return;
+  auditedCalls.add(callId);
+  recordToolAudit(type, args, isError, status);
 }
 
 /* ------------------------------------------------------------------ */
@@ -457,17 +593,18 @@ class StreamEmitter {
     });
   }
 
-  result({ isError, text, usage, durationMs }) {
+  result({ isError, text, usage, durationMs, numTurns, stopReason }) {
     this.emit({
       type: "result",
       subtype: isError ? "error_during_execution" : "success",
       is_error: Boolean(isError),
       result: text ?? "",
+      stop_reason: stopReason ?? undefined,
       session_id: this.agentId,
       agent_id: this.agentId,
       model: modelId,
       duration_ms: Math.round(durationMs ?? 0),
-      num_turns: 1,
+      num_turns: numTurns ?? 1,
       usage: usage
         ? {
             input_tokens: usage.inputTokens ?? 0,
@@ -499,6 +636,8 @@ async function loadSdk() {
       provider: gatewayProvider,
       baseURL: gatewayBaseUrl || undefined,
       apiKey: gatewayApiKey || undefined,
+      // 要求上游在流式响应里返回 usage（含缓存命中数），否则无法统计真实消耗。
+      includeUsage: true,
       // 让上游网关按 Cursor 客户端识别来源（否则会显示为宿主进程名，如 Nimbus.App）
       headers: { "user-agent": "cursor-agent/1.0" },
     });
@@ -677,6 +816,7 @@ function handleDelta(update) {
       const { text, isError } = describeToolResult(type, call);
       emitter.toolResult(update.callId, text, isError);
       completedCalls.add(update.callId);
+      recordToolOnce(update.callId, type, call.args, isError);
       break;
     }
     default:
@@ -707,6 +847,7 @@ function handleSdkMessage(message) {
         const { text, isError } = describeToolResult(type, call);
         emitter.toolResult(message.call_id, text, isError);
         completedCalls.add(message.call_id);
+        recordToolOnce(message.call_id, type, message.args, isError, message.status);
       }
       break;
     }
@@ -724,6 +865,24 @@ function handleSdkMessage(message) {
   }
 }
 
+/** 把 SDK/网关上报的用量统一成宿主认识的 Anthropic 字段；缓存命中数决定真实花费。 */
+function normalizeUsage(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const pick = (...keys) => {
+    for (const key of keys) {
+      const value = raw[key];
+      if (typeof value === "number" && Number.isFinite(value)) return value;
+    }
+    return 0;
+  };
+  return {
+    inputTokens: pick("inputTokens", "input_tokens", "promptTokens", "prompt_tokens"),
+    outputTokens: pick("outputTokens", "output_tokens", "completionTokens", "completion_tokens"),
+    cacheReadTokens: pick("cacheReadTokens", "cache_read_input_tokens", "cachedInputTokens", "cached_tokens"),
+    cacheWriteTokens: pick("cacheWriteTokens", "cache_creation_input_tokens", "cache_write_tokens"),
+  };
+}
+
 async function runPrompt(message) {
   await ensureAgent();
   emitter.startMessage();
@@ -736,24 +895,57 @@ async function runPrompt(message) {
   log(`收到消息：${String(message.text ?? "").length} 字，${images.length} 张图片`);
 
   const startedAt = Date.now();
-  const pendingUsage = { value: null };
+  // 整个 prompt（含自动续跑的所有轮）的累计用量；网关开启 includeUsage 后才有值。
+  const usageTotal = {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+  };
+  const addUsage = (raw) => {
+    const usage = normalizeUsage(raw);
+    if (!usage) return;
+    for (const key of Object.keys(usageTotal)) usageTotal[key] += usage[key];
+  };
   let nextInput = images.length > 0 ? { text: message.text ?? "", images } : message.text ?? "";
   let finalText = "";
   let errorText = "";
   lastRunError = "";
   let status = "finished";
+  let stopReason = "completed";
   stopRequested = false;
+  consecutiveToolFailures = 0;
+  policyViolations = 0;
+  auditedCalls.clear();
 
   // Cursor SDK 的 agent.send() 只推进一个模型回合（num_turns: 1）：
   // 工具执行完就 FINISHED，不会自动让模型继续。若某一轮以工具调用收尾，
   // 这里自动补发一条消息驱动下一轮，直到模型给出不调用工具的答复。
-  const maxTurns = 50;
+  // 自动续跑轮数上限：默认 50，可用 CURSOR_SDK_MAX_TURNS 调低以控制消耗。
+  const maxTurns = Math.max(1, Number.parseInt(process.env.CURSOR_SDK_MAX_TURNS || "", 10) || 50);
+  // 单条消息的 token 预算（输入+输出，含缓存读）；0 表示不限制。
+  // 网关上报 usage 后生效，超过后停止自动续跑，避免一个任务烧穿额度。
+  const tokenBudget = Math.max(0, Number.parseInt(process.env.CURSOR_SDK_TOKEN_BUDGET || "", 10) || 0);
+  let budgetExceeded = false;
   let turn = 0;
+
+  // 审计起点：谁在什么时候、用什么模型、跑了多长的输入
+  audit("run.start", {
+    model: modelId,
+    promptChars: String(message.text ?? "").length,
+    prompt: auditText(message.text, 160),
+    images: images.length,
+    maxTurns,
+    tokenBudget,
+    maxConsecutiveToolFailures,
+    deniedTools: [...deniedTools],
+  });
 
   while (turn < maxTurns) {
     turn += 1;
     if (stopRequested) {
       status = "cancelled";
+      stopReason = "interrupted";
       break;
     }
 
@@ -768,6 +960,19 @@ async function runPrompt(message) {
       model: { id: modelId },
       onDelta,
     };
+
+    if (turn > 1) {
+      // 多轮自动续跑时，只有第一轮会发 message_start；
+      // 每轮开始补一条状态事件，界面才能看到长任务仍在推进。
+      emitter.emit({
+        type: "system",
+        subtype: "status",
+        status: "requesting",
+        text: `正在思考…（第 ${turn} 轮）`,
+        session_id: emitter.agentId,
+      });
+    }
+
     try {
       run = await agent.send(nextInput, sendOptions);
       log(`第 ${turn} 轮已启动${run?.id ? `：${run.id}` : ""}`);
@@ -787,7 +992,15 @@ async function runPrompt(message) {
 
       if (!run) {
         emitter.finishMessage();
-        emitter.result({ isError: true, text: `Cursor SDK 调用失败：${error.message}` });
+        emitter.result({ isError: true, text: `Cursor SDK 调用失败：${error.message}`, stopReason: "error" });
+        audit("run.end", {
+          status: "error",
+          stopReason: "error",
+          turns: turn,
+          durationMs: Date.now() - startedAt,
+          policyViolations,
+          usage: usageTotal,
+        });
         log(error.stack ?? error.message);
         return;
       }
@@ -798,12 +1011,12 @@ async function runPrompt(message) {
     try {
       for await (const sdkMessage of run.stream()) {
         if (sdkMessage?.type === "usage" && sdkMessage.usage) {
-          pendingUsage.value = sdkMessage.usage;
+          addUsage(sdkMessage.usage);
         }
         if (sdkMessage?.type === "tool_call") {
           sawToolCall = true;
         }
-        if (sdkMessage?.type) {
+        if (verbose && sdkMessage?.type) {
           log(`事件 ${sdkMessage.type}${sdkMessage.name ? ` ${sdkMessage.name}` : ""}${sdkMessage.status ? ` · ${sdkMessage.status}` : ""}`);
         }
         handleSdkMessage(sdkMessage);
@@ -822,7 +1035,15 @@ async function runPrompt(message) {
     } catch (error) {
       activeRun = null;
       emitter.finishMessage();
-      emitter.result({ isError: true, text: `Cursor SDK 运行失败：${error.message}` });
+      emitter.result({ isError: true, text: `Cursor SDK 运行失败：${error.message}`, stopReason: "error" });
+      audit("run.end", {
+        status: "error",
+        stopReason: "error",
+        turns: turn,
+        durationMs: Date.now() - startedAt,
+        policyViolations,
+        usage: usageTotal,
+      });
       log(error.stack ?? error.message);
       return;
     }
@@ -830,12 +1051,33 @@ async function runPrompt(message) {
     activeRun = null;
     status = result.status ?? "finished";
     log(`第 ${turn} 轮结束：${status} · ${Math.round((result.durationMs ?? 0) / 1000)}s`);
+    if (usageTotal.inputTokens > 0 || usageTotal.outputTokens > 0) {
+      const hitRate = usageTotal.inputTokens > 0
+        ? Math.round((usageTotal.cacheReadTokens / usageTotal.inputTokens) * 1000) / 10
+        : 0;
+      log(
+        `累计用量：输入 ${usageTotal.inputTokens} · 输出 ${usageTotal.outputTokens} · 缓存读 ${usageTotal.cacheReadTokens}（${hitRate}%）`,
+      );
+    }
+
+    if (tokenBudget > 0 && usageTotal.inputTokens + usageTotal.outputTokens >= tokenBudget) {
+      budgetExceeded = true;
+      log(`已达到本轮 token 预算 ${tokenBudget}，停止自动续跑`);
+      break;
+    }
+
+    if (consecutiveToolFailures >= maxConsecutiveToolFailures) {
+      stopReason = "tool-failure-budget";
+      log(`连续 ${consecutiveToolFailures} 次工具失败，停止本轮`);
+      break;
+    }
 
     if (typeof result.result === "string" && result.result.trim()) {
       finalText = finalText.length === 0 ? result.result : `${finalText}\n\n${result.result}`;
     }
 
     if (status === "error") {
+      stopReason = "error";
       errorText = lastRunError || result.error?.message || "Cursor SDK 运行失败（SDK 未给出原因，详见桥接日志）。";
       if (gatewayEnabled && /content type|unimplemented|No model id/i.test(errorText)) {
         errorText +=
@@ -846,6 +1088,9 @@ async function runPrompt(message) {
     }
 
     if (status !== "finished" || !sawToolCall || stopRequested) {
+      if (stopRequested && stopReason === "completed") {
+        stopReason = "interrupted";
+      }
       break;
     }
 
@@ -855,15 +1100,40 @@ async function runPrompt(message) {
   }
 
   if (turn >= maxTurns && status === "finished") {
+    if (stopReason === "completed") {
+      stopReason = "max-turns";
+    }
     log(`自动续跑达到上限 ${maxTurns} 轮，本轮结束`);
+  }
+
+  if (budgetExceeded) {
+    stopReason = "token-budget";
+    const notice = `（已达到本轮 token 预算 ${tokenBudget}，自动续跑已停止；如任务未完成，请发送“继续”。）`;
+    finalText = finalText ? `${finalText}\n\n${notice}` : notice;
+  }
+
+  if (stopReason === "tool-failure-budget") {
+    const notice = `（连续 ${consecutiveToolFailures} 次工具执行失败，已停止重试；请检查失败原因后再继续。）`;
+    finalText = finalText ? `${finalText}\n\n${notice}` : notice;
   }
 
   emitter.finishMessage();
   emitter.result({
     isError: status === "error",
     text: status === "error" ? errorText : finalText,
-    usage: pendingUsage.value,
+    usage: usageTotal.inputTokens > 0 || usageTotal.outputTokens > 0 ? usageTotal : undefined,
     durationMs: Date.now() - startedAt,
+    numTurns: turn,
+    stopReason,
+  });
+
+  audit("run.end", {
+    status,
+    stopReason,
+    turns: turn,
+    durationMs: Date.now() - startedAt,
+    policyViolations,
+    usage: usageTotal,
   });
 }
 

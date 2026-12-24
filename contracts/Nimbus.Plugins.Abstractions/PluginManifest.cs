@@ -25,5 +25,17 @@ public sealed record PluginManifest
     /// <summary>兼容的最低 Nimbus 版本。</summary>
     public string MinHostVersion { get; init; } = "0.1.0";
 
+    /// <summary>一句话描述，显示在插件卡片上。</summary>
+    public string Description { get; init; } = string.Empty;
+
+    /// <summary>插件分类（如「编程」「工具」），插件市场的标签用它分组。</summary>
+    public string Category { get; init; } = "其他";
+
+    /// <summary>
+    /// 插件声明的能力类型：agent / skill / mcp（可多选）。
+    /// 只用于安装前展示与卡片标签；实际能力以插件实现的扩展点接口为准。
+    /// </summary>
+    public IReadOnlyList<string> Provides { get; init; } = [];
+
     public PluginPermissions Permissions { get; init; } = PluginPermissions.None;
 }

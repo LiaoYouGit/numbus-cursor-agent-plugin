@@ -36,15 +36,18 @@ public sealed class CursorSdkAdapter : IAgentAdapter
     public const string AdapterId = "cursor-agent-sdk";
 
     /// <summary>
-    /// 与 Cursor CLI 适配器一致：SDK 没有系统提示参数，只能把固定指令附在每条用户消息前面。
-    /// 除语言要求外，还声明运行环境身份——模型只能从提示里得知自己“套在什么壳里”，
-    /// 否则被问到身份时会按训练记忆自报为某个大模型（如通义千问）。
+    /// SDK 没有独立的系统提示参数，只能把指令附在每条用户消息前面。
+    /// 指令由插件层按 Cursor 官方规则（AGENTS.md / .cursorrules / .cursor/rules）组装，
+    /// 再叠加用户级补充与行为边界；每次发送时重新读取，规则改动即时生效。
     /// </summary>
-    private const string SystemInstructions =
-        "请始终使用简体中文回答，并把思考过程也用简体中文表达；代码、命令、路径和专有名词保持原文。\n" +
-        "你运行在 Cursor Agent SDK 中（Anysphere 的 Cursor 提供，宿主程序是 Nimbus），是一个可以读写文件、执行命令的编程代理。" +
-        "当用户询问你的身份时，说明你是一个运行在 Cursor Agent SDK 里的编程代理；" +
-        "不要声称自己是某个具体大模型（如通义千问、DeepSeek、Claude 等），因为底层模型可以随时替换。";
+    private string BuildInstructions()
+    {
+        var policy = CursorAgentPolicy.Load(
+            _pluginDirectory,
+            _session.WorkingDirectory,
+            _session.EnvironmentVariables);
+        return CursorAgentInstructions.Build(_pluginDirectory, _session.WorkingDirectory, policy);
+    }
 
     private readonly IAgentSession _session;
     private readonly string _pluginDirectory;
@@ -84,7 +87,7 @@ public sealed class CursorSdkAdapter : IAgentAdapter
         var message = new JsonObject
         {
             ["type"] = "prompt",
-            ["text"] = text.StartsWith('/') ? text : SystemInstructions + "\n\n" + text,
+            ["text"] = text.StartsWith('/') ? text : BuildInstructions() + "\n\n" + text,
         };
 
         if (images.Count > 0)
@@ -208,6 +211,12 @@ public sealed class CursorSdkAdapter : IAgentAdapter
         }
 
         startInfo.Environment["NIMBUS_SESSION_ID"] = _session.Id.ToString("N");
+
+        // 官方 Cursor 没有把策略下发给 SDK 的入口；按 Claude Code 的做法由插件层注入，
+        // 桥接进程据此写审计、判定策略违规并在失败过多时停止。
+        CursorAgentPolicy
+            .Load(_pluginDirectory, _session.WorkingDirectory, _session.EnvironmentVariables)
+            .ApplyToEnvironment(startInfo.Environment);
 
         var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
         process.OutputDataReceived += (_, e) =>

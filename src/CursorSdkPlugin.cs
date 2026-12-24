@@ -72,6 +72,45 @@ public sealed class CursorSdkPlugin : INimbusPlugin, IAgentProvider, IAgentAdapt
                 Kind = AgentSettingKind.Secret,
                 Description = "重定向后模型提供商的 API Key；留空则沿用系统环境变量 OPENROUTER_API_KEY 等。",
             },
+            new AgentSettingField
+            {
+                Key = "CURSOR_SDK_MAX_TURNS",
+                Label = "最大自动续跑轮数",
+                DefaultValue = "50",
+                Description = "单次任务最多自动续跑多少轮；对应 Claude Code 的 max turns，避免长任务无限消耗。",
+                Placeholder = "50",
+            },
+            new AgentSettingField
+            {
+                Key = "CURSOR_SDK_TOKEN_BUDGET",
+                Label = "单次任务 token 预算",
+                DefaultValue = "0",
+                Description = "输入+输出累计上限，0 表示不限制；模型网关上报用量后生效。",
+                Placeholder = "0",
+            },
+            new AgentSettingField
+            {
+                Key = "CURSOR_SDK_MAX_TOOL_FAILURES",
+                Label = "连续工具失败上限",
+                DefaultValue = "5",
+                Description = "连续工具执行失败达到该次数后停止本轮并报告原因，避免反复重试同一个动作。",
+                Placeholder = "5",
+            },
+            new AgentSettingField
+            {
+                Key = "CURSOR_SDK_AUDIT",
+                Label = "记录审计日志",
+                Kind = AgentSettingKind.Bool,
+                DefaultValue = "true",
+                Description = "把每轮的工具调用、策略违规与停止原因写入会话状态目录下的 audit.jsonl。",
+            },
+            new AgentSettingField
+            {
+                Key = "CURSOR_SDK_POLICY_PATH",
+                Label = "额外策略文件（可选）",
+                Description = "指向一份 policy.json；与插件默认、用户级、项目级策略合并后生效。",
+                Placeholder = "D:\\policy.json",
+            },
         ],
     };
 

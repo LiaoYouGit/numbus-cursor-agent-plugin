@@ -19,8 +19,8 @@ public enum AgentHistoryKind
     /// <summary>由 Agent 自己管理（宿主不读取外部文件，只保存自己的 resume id）。</summary>
     None,
 
-    /// <summary>Claude Code：本机 ~/.claude/projects/&lt;cwd&gt;/&lt;session-id&gt;.jsonl。</summary>
-    ClaudeCode,
+    /// <summary>Agent 把会话写成 JSONL 文件（每个会话一个文件，按工作目录分文件夹）。</summary>
+    JsonlTranscripts,
 }
 
 /// <summary>
@@ -54,6 +54,13 @@ public sealed record AgentProfile
     /// </summary>
     public AgentHistoryKind HistoryKind { get; init; } = AgentHistoryKind.None;
 
+    /// <summary>
+    /// 启动 Agent 时额外注入的环境变量（由插件声明，例如关闭非必要的遥测请求）。
+    /// 宿主不内置任何 Agent 专属的变量名。
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Environment { get; init; } =
+        new Dictionary<string, string>();
+
     /// <summary>探测到的可执行文件完整路径。</summary>
     public string? ExecutablePath { get; init; }
 
@@ -71,11 +78,62 @@ public sealed record AgentProfile
     /// <summary>是否由插件提供（用于设置界面分组与卸载提示）。</summary>
     public bool IsFromPlugin { get; init; }
 
+    /// <summary>提供该 Agent 的插件 Id（内置 Agent 为 null），插件中心据此给出「卸载插件」。</summary>
+    public string? PluginId { get; init; }
+
     /// <summary>
     /// 这个 Agent 的专属设置项；设置界面随所选 Agent 自动切换表单。
     /// 每项的 Key 同时作为注入 Agent 进程的环境变量名。
     /// </summary>
     public IReadOnlyList<AgentSettingField> Settings { get; init; } = [];
+
+    // ---------------- 集成声明：Agent 自己告诉宿主要往哪里挂东西 ----------------
+    // 宿主不再写死某个 Agent 的目录；这些值由提供该 Agent 的插件填写（例如 Claude Code 插件声明 ~/.claude/...）。
+
+    /// <summary>该 Agent 读取 Skill 的目录；Nimbus 安装的 Skill 会链接到这里。为空表示不挂载。</summary>
+    public IReadOnlyList<string> SkillDirectories { get; init; } = [];
+
+    /// <summary>把 MCP 配置文件传给该 Agent 的参数名（如 <c>--mcp-config</c>）；为空表示不注入。</summary>
+    public string? McpConfigArgument { get; init; }
+
+    /// <summary>该 Agent 的斜杠命令目录（如 <c>~/.claude/commands</c>）；为空表示不扫描。</summary>
+    public string? SlashCommandDirectory { get; init; }
+
+    /// <summary>该 Agent 的历史记录根目录（如 <c>~/.claude/projects</c>）；历史类型为 None 时忽略。</summary>
+    public string? HistoryRoot { get; init; }
+
+    /// <summary>追加系统提示的参数名（如 <c>--append-system-prompt</c>）；为空表示不支持。</summary>
+    public string? SystemPromptArgument { get; init; }
+
+    /// <summary>续接会话的参数名（如 <c>--resume</c>）；为空表示该 Agent 不支持续接。</summary>
+    public string? ResumeArgument { get; init; }
+
+    /// <summary>克隆会话（分叉）时追加的参数（如 <c>--fork-session</c>）；为空表示不支持。</summary>
+    public string? ForkArgument { get; init; }
+
+    /// <summary>
+    /// 工作目录内需要扫描的命令目录（相对路径，如 <c>.claude/commands</c>）。
+    /// 项目级约定由 Agent 声明，宿主不再写死某个 Agent 的目录名。
+    /// </summary>
+    public IReadOnlyList<string> ProjectCommandDirectories { get; init; } = [];
+
+    /// <summary>工作目录内需要扫描的 Skill 目录（相对路径，如 <c>.claude/skills</c>）。</summary>
+    public IReadOnlyList<string> ProjectSkillDirectories { get; init; } = [];
+
+    /// <summary>
+    /// 已知斜杠命令的说明（Agent 在 init 事件里只上报命令名时用来补齐界面提示）；
+    /// 键为命令名，不含前导斜杠。
+    /// </summary>
+    public IReadOnlyDictionary<string, string> CommandDescriptions { get; init; } =
+        new Dictionary<string, string>();
+
+    /// <summary>
+    /// 接入 Nimbus 模型网关时注入的环境变量模板，可用占位符
+    /// <c>{baseUrl}</c>、<c>{token}</c>、<c>{model}</c>。
+    /// 宿主只按模板填充，不内置任何 Agent 的变量名。
+    /// </summary>
+    public IReadOnlyDictionary<string, string> GatewayEnvironment { get; init; } =
+        new Dictionary<string, string>();
 }
 
 /// <summary>Agent 专属设置项的类型。</summary>

@@ -1,10 +1,10 @@
 {
   "id": "cursor-agent-sdk",
   "name": "Cursor Agent SDK",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "entryAssembly": "Nimbus.Plugin.CursorSdk.dll",
   "minHostVersion": "0.1.0",
-  "description": "把 Cursor Agent SDK 接入 Nimbus，提供可切换的 Cursor Agent。",
+  "description": "把 Cursor Agent SDK 接入 Nimbus：指令分层（AGENTS.md / .cursorrules / .cursor/rules）、行为策略与审计、可版本化的 eval。",
   "category": "编程",
   "provides": ["agent"],
   "permissions": "Process, Network, FileSystem"
